@@ -123,10 +123,7 @@ public final class VehicleBleClient: NSObject {
     }
 
     public var currentIdentity: Identity? {
-        stateQueue.sync {
-            guard let authParameter, let serialBytes, let serial else { return nil }
-            return Identity(savedKey: savedKey, authParameter: authParameter, serialBytes: serialBytes, serial: serial)
-        }
+        stateQueue.sync { cachedIdentityLocked }
     }
 
     // MARK: - Connect / disconnect
@@ -139,6 +136,11 @@ public final class VehicleBleClient: NSObject {
             authenticated = false
             pending = nil
             deviceName = advertisedName ?? ""
+            // 身份缓存只对本次连接有效，避免换车后复用上一台车的序列号。
+            savedKey = false
+            authParameter = nil
+            serialBytes = nil
+            serial = nil
         }
 
         guard !deviceName.isEmpty else {
@@ -257,7 +259,7 @@ public final class VehicleBleClient: NSObject {
     // MARK: - Login / pair
 
     public func login(key16: [UInt8], completion: @escaping (Result<Void, Error>) -> Void) {
-        precomm { result in
+        resolveIdentity { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -268,7 +270,7 @@ public final class VehicleBleClient: NSObject {
                 }
                 self.listener?.onStatus("正在使用本机保存的密钥认证…")
                 do {
-                    // precomm 的 completion 已在 stateQueue 上，直接修改状态。
+                    // resolveIdentity 的 completion 已在 stateQueue 上，直接修改状态。
                     try self.encryption?.establish(password16: key16, auth16: identity.authParameter)
                     self.counter = 2
                     self.highestReceived = -1
@@ -282,7 +284,7 @@ public final class VehicleBleClient: NSObject {
     }
 
     public func pair(completion: @escaping (Result<[UInt8], Error>) -> Void) {
-        precomm { result in
+        resolveIdentity { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -290,6 +292,24 @@ public final class VehicleBleClient: NSObject {
                 self.pair(identity: identity, completion: completion)
             }
         }
+    }
+
+    /// 连接时已经通过 0x5B 读到过身份；部分车型（Dz110P MK2、F2z 110 Max 等）
+    /// 在同一连接里不会再回应第二次 0x5B，重复 precomm 会让配对还没开始就超时。
+    /// 因此优先复用本次连接缓存的身份，只有没有缓存时才重新读取。
+    private func resolveIdentity(_ completion: @escaping (Result<Identity, Error>) -> Void) {
+        stateQueue.async {
+            if let identity = self.cachedIdentityLocked {
+                completion(.success(identity))
+                return
+            }
+            self.precomm(completion: completion)
+        }
+    }
+
+    private var cachedIdentityLocked: Identity? {
+        guard let authParameter, let serialBytes, let serial else { return nil }
+        return Identity(savedKey: savedKey, authParameter: authParameter, serialBytes: serialBytes, serial: serial)
     }
 
     private func pair(identity: Identity, completion: @escaping (Result<[UInt8], Error>) -> Void) {

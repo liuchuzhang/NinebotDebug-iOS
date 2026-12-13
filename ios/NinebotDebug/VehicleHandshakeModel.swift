@@ -779,6 +779,9 @@ extension VehicleHandshakeModel: VehicleBleClient.Listener {
                 + "model=\(VehicleModelCatalog.displayName(identity.serial) ?? "未匹配") "
                 + "profile=\(FirmwareLibrary.profile(forSerial: identity.serial) ?? "无")")
             self.phase = .ready
+            if FirmwareLibrary.profile(forSerial: identity.serial) == nil {
+                self.log("该车型暂无内置固件方案，仅支持连接、配对与诊断")
+            }
             self.status("已识别 \(self.maskedSerial(identity.serial))；\(identity.savedKey ? "车端存有密码" : "车端无保存密码")")
             self.attemptStoredLogin()
         }
