@@ -552,6 +552,71 @@ public final class VehicleBleClient: NSObject {
         }
     }
 
+    // MARK: - MZMIX2024 display cap (DIS 0xF7)
+
+    public func readDisplayCap(completion: @escaping (Result<Bool, Error>) -> Void) {
+        exchangeDisplayCap(target: nil, completion: completion)
+    }
+
+    public func setDisplayCap(_ enabled: Bool, completion: @escaping (Result<Bool, Error>) -> Void) {
+        exchangeDisplayCap(target: enabled, completion: completion)
+    }
+
+    /// 写入成功后发送一条独立读取请求，以车端实际状态作为最终结果。
+    private func exchangeDisplayCap(target: Bool?, completion: @escaping (Result<Bool, Error>) -> Void) {
+        stateQueue.async {
+            guard self.authenticated else {
+                completion(.failure(Failure.message("车辆尚未完成 Encryption2 认证")))
+                return
+            }
+            guard !self.otaInProgress, self.pending == nil else {
+                completion(.failure(Failure.message("已有固件或诊断操作正在执行")))
+                return
+            }
+            let readStep = {
+                self.performRequest(
+                    plain: DisplayCapProtocol.readRequest(),
+                    initial: false,
+                    predicate: DisplayCapProtocol.isReply,
+                    timeout: 2
+                ) { result in
+                    switch result {
+                    case .success(let reply):
+                        do {
+                            let enabled = try DisplayCapProtocol.readEnabled(reply)
+                            if let target, enabled != target {
+                                completion(.failure(Failure.message("显示上限回读状态与请求不一致")))
+                                return
+                            }
+                            completion(.success(enabled))
+                        } catch {
+                            completion(.failure(error))
+                        }
+                    case .failure(let error):
+                        completion(.failure(error))
+                    }
+                }
+            }
+            guard let target else {
+                readStep()
+                return
+            }
+            self.performRequest(
+                plain: DisplayCapProtocol.setRequest(target),
+                initial: false,
+                predicate: DisplayCapProtocol.isReply,
+                timeout: 2
+            ) { result in
+                switch result {
+                case .success:
+                    readStep()
+                case .failure(let error):
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
     // MARK: - MZ3 30 speed display toggle (DIS 0xFE)
 
     public func readMz3SpeedToggle(

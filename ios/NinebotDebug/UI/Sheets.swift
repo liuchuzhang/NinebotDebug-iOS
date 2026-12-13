@@ -193,6 +193,8 @@ struct LightingEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Int
     @State private var color: Color
+    @State private var secondColor: Color
+    @State private var strobeHz: Int
 
     init(zone: Int, initial: LightingProtocol.State?) {
         self.zone = zone
@@ -200,57 +202,80 @@ struct LightingEditorSheet: View {
         let state = initial ?? LightingProtocol.defaultState(zone)
         _mode = State(initialValue: state.mode)
         _color = State(initialValue: Color(hex: state.rgb))
+        _secondColor = State(initialValue: Color(hex: state.secondRgb))
+        _strobeHz = State(initialValue: state.strobeHz)
     }
 
-    private var components: (red: Int, green: Int, blue: Int) {
+    private func components(_ value: Color) -> (red: Int, green: Int, blue: Int) {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        UIColor(value).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         return (Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded()))
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 22) {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(color)
-                    .frame(height: 84)
-
-                Picker("模式", selection: $mode) {
-                    Text("单色").tag(LightingProtocol.solid)
-                    Text("爆闪").tag(LightingProtocol.strobe)
-                    Text("呼吸").tag(LightingProtocol.breathing)
-                }
-                .pickerStyle(.segmented)
-
-                ColorPicker("颜色", selection: $color, supportsOpacity: false)
-                    .font(.headline)
-
-                Spacer()
-
-                HStack(spacing: 12) {
-                    Button("恢复默认") {
-                        model.resetLighting(zone: zone)
-                        dismiss()
+            ScrollView {
+                VStack(spacing: 18) {
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(color)
+                            .frame(height: 72)
+                            .overlay(Text("主色").foregroundStyle(.white).shadow(radius: 2))
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(secondColor)
+                            .frame(height: 72)
+                            .overlay(Text("第二色").foregroundStyle(.white).shadow(radius: 2))
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.canEditLighting)
 
-                    Button {
-                        let rgb = components
-                        model.applyLighting(zone: zone, mode: mode,
-                                            red: rgb.red, green: rgb.green, blue: rgb.blue)
-                        dismiss()
-                    } label: {
-                        Text("写入车辆")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
+                    Picker("模式", selection: $mode) {
+                        Text("单色").tag(LightingProtocol.solid)
+                        Text("爆闪").tag(LightingProtocol.strobe)
+                        Text("呼吸").tag(LightingProtocol.breathing)
+                        Text("双色交替").tag(LightingProtocol.alternating)
+                        Text("彩虹").tag(LightingProtocol.rainbow)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.accent)
-                    .disabled(!model.canEditLighting)
+                    .pickerStyle(.menu)
+
+                    ColorPicker("主颜色", selection: $color, supportsOpacity: false)
+                        .font(.headline)
+                    ColorPicker("第二颜色", selection: $secondColor, supportsOpacity: false)
+                        .font(.headline)
+
+                    Stepper("爆闪频率：\(strobeHz) Hz", value: $strobeHz, in: 1...10)
+                    Text("频率用于爆闪与双色交替；写入时会同时保留另一灯区的设置。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    HStack(spacing: 12) {
+                        Button("恢复默认") {
+                            model.resetLighting(zone: zone)
+                            dismiss()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!model.canEditLighting)
+
+                        Button {
+                            let rgb = components(color)
+                            let second = components(secondColor)
+                            model.applyLighting(zone: zone, mode: mode,
+                                                red: rgb.red, green: rgb.green, blue: rgb.blue,
+                                                secondRed: second.red, secondGreen: second.green,
+                                                secondBlue: second.blue, strobeHz: strobeHz)
+                            dismiss()
+                        } label: {
+                            Text("写入车辆")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.accent)
+                        .disabled(!model.canEditLighting)
+                    }
+                    .padding(.top, 8)
                 }
+                .padding(20)
             }
-            .padding(20)
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle(LightingProtocol.zoneName(zone))
             .navigationBarTitleDisplayMode(.inline)

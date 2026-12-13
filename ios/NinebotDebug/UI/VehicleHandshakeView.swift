@@ -28,6 +28,7 @@ struct VehicleHandshakeView: View {
                     probeCard
                     customCard
                     if model.supportsLighting { lightingCard }
+                    if model.supportsDisplayCap { displayCapCard }
                     if model.supportsMz3SpeedToggle { mz3SpeedCard }
                     lightCard
                     logCard
@@ -232,7 +233,7 @@ struct VehicleHandshakeView: View {
     // MARK: - Firmware
 
     private var firmwareCard: some View {
-        Card(title: "固件型号", subtitle: "扫描到 0WDA / 4LDA / 2PDE / 2PDD / 1RDA 会自动切换") {
+        Card(title: "固件型号", subtitle: "扫描到已登记车型时会自动切换固件方案") {
             Button {
                 guard model.ota?.running != true else { return }
                 showProfilePicker = true
@@ -272,11 +273,18 @@ struct VehicleHandshakeView: View {
                 ? "两次确认；写入期间保持车辆上电"
                 : "未认证：点击写入会提示先连接车辆"
         ) {
-            operation(.stock, icon: "arrow.counterclockwise", title: "DIS · 原厂基线",
-                      detail: "\(model.firmwareProfileLabel) · 恢复出厂显示固件")
-            Divider()
-            operation(.speed, icon: "speedometer", title: "DIS · 速度解锁",
-                      detail: "只解除速度显示上限 · \(model.selectedFirmware)",
+            if model.hasStockFirmware {
+                operation(.stock, icon: "arrow.counterclockwise", title: "DIS · 原厂基线",
+                          detail: "\(model.firmwareProfileLabel) · 恢复出厂显示固件")
+                Divider()
+            } else {
+                Text("当前方案没有原厂恢复包；原厂写入已禁用")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                Divider()
+            }
+            operation(.speed, icon: "speedometer", title: model.speedOperationTitle,
+                      detail: model.speedOperationDetail,
                       destructive: true, badge: model.speedThirdPartyNote)
             if model.showsF2zRescue {
                 Divider()
@@ -285,8 +293,8 @@ struct VehicleHandshakeView: View {
             }
             if model.supportsLighting {
                 Divider()
-                operation(.pBreath, icon: "lightbulb", title: "DIS · 灯效固件 v7",
-                          detail: "MZMIX2024 独立 P 档 / 行车灯调色所需", destructive: true)
+                operation(.pBreath, icon: "lightbulb", title: "DIS · 灯效固件 v12",
+                          detail: "双色灯效 · 爆闪 1–10 Hz · 支持 0xF7 显示上限控制", destructive: true)
             }
             if model.supportsMz3SpeedToggle {
                 Divider()
@@ -294,14 +302,6 @@ struct VehicleHandshakeView: View {
                           detail: "默认不解锁 · 刷入后可在上方开关实时切换", destructive: true)
                 operation(.mz3TftEgg, icon: "sparkles", title: "TFT · MZ3 30 彩蛋功能 v607",
                           detail: "车机菜单新增「彩蛋功能」开关 · 需先刷可控速度 DIS", destructive: true)
-            }
-            if model.hasVoltageVariants {
-                Divider()
-                operation(.voltageUnlock, icon: "textformat.123", title: "DIS · 显示解锁 + 时间电压",
-                          detail: "解锁显示内容并启用时间电压源", destructive: true)
-                Divider()
-                operation(.voltageStock, icon: "clock.arrow.circlepath", title: "DIS · 原厂 + 时间电压",
-                          detail: "原厂显示内容，使用时间电压源")
             }
             if model.hasTFT {
                 Divider()
@@ -311,6 +311,11 @@ struct VehicleHandshakeView: View {
                 Text("当前方案没有内置 TFT 固件；TFT 写入已禁用")
                     .font(.caption)
                     .foregroundStyle(Theme.warning)
+            }
+            if model.supportsLighting {
+                Divider()
+                operation(.mzMixPowerPanel, icon: "bolt.display", title: "TFT · 电压·电流·功率 v17",
+                          detail: "MZMIX2024 · 通信与电流精度尚未实车验证", destructive: true)
             }
         }
     }
@@ -445,8 +450,40 @@ struct VehicleHandshakeView: View {
         }
     }
 
+    private var displayCapCard: some View {
+        Card(title: "MZMIX2024 速度显示", subtitle: "DIS[0xF7] · 需灯效固件 v12") {
+            Toggle(isOn: Binding(
+                get: { model.displayCapEnabled ?? false },
+                set: { model.setDisplayCap($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("取消 25 km/h 数字显示上限").font(.subheadline.weight(.medium))
+                    Text(model.displayCapEnabled == nil
+                         ? "尚未读取车端状态"
+                         : (model.displayCapEnabled == true ? "已取消上限 · 重启后关闭" : "当前限制为 25 km/h"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(!model.canToggleDisplayCap || model.displayCapEnabled == nil)
+            HStack {
+                Button("读取状态") { model.refreshDisplayCap() }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.canToggleDisplayCap)
+                if model.displayCapBusy { ProgressView().controlSize(.small) }
+                Spacer()
+                Text("写入后独立回读")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            Text("仅改变仪表数字显示，不改变车辆实际速度；开启状态在车辆重启后恢复关闭。")
+                .font(.caption2)
+                .foregroundStyle(Theme.warning)
+        }
+    }
+
     private var lightingCard: some View {
-        Card(title: "灯光设置", subtitle: "P 档灯 / 行车灯 · 仅 MZMIX2024") {
+        Card(title: "灯光设置", subtitle: "协议 v4 · P 档灯 / 行车灯 · 仅 MZMIX2024") {
             if model.lightingParking == nil || model.lightingRunning == nil {
                 Text(model.lightingBusy ? "正在读取灯效配置…" : "尚未读取车端灯效")
                     .font(.caption)
@@ -471,14 +508,26 @@ struct VehicleHandshakeView: View {
 
     private func lightingRow(zone: Int, state: LightingProtocol.State?) -> some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(hex: state?.rgb ?? 0xFF000000))
-                .frame(width: 38, height: 26)
+            HStack(spacing: 3) {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color(hex: state?.rgb ?? 0xFF000000))
+                    .frame(width: 25, height: 26)
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color(hex: state?.secondRgb ?? 0xFF000000))
+                    .frame(width: 25, height: 26)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(LightingProtocol.zoneName(zone)).font(.subheadline.weight(.medium))
-                Text(state.map { "\(LightingProtocol.modeName($0.mode)) · \(String(format: "#%02X%02X%02X", $0.red, $0.green, $0.blue))" } ?? "未读取")
+                Text(state.map { "\(LightingProtocol.modeName($0.mode)) · \($0.strobeHz) Hz" } ?? "未读取")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let state {
+                    Text(String(format: "#%02X%02X%02X / #%02X%02X%02X",
+                                state.red, state.green, state.blue,
+                                state.secondRed, state.secondGreen, state.secondBlue))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                }
             }
             Spacer()
             Button("调整") {
@@ -564,7 +613,7 @@ private struct FlashPrompt: Identifiable {
         case .first:
             var text = "目标：\(target)\n\n写入期间保持车辆上电，不要锁车或断开蓝牙。"
             if kind == .speed {
-                text += "\n\n此固件只解除仪表速度显示上限，不包含时间电压、灯条或其他显示修改。"
+                text += "\n\n速度方案只修改仪表显示；第三方固件请自行确认来源、完整性和车型适配。"
             }
             if kind == .f2zRescue {
                 text = "目标：DIS 板 0x01\n\n"
@@ -575,7 +624,7 @@ private struct FlashPrompt: Identifiable {
             if kind == .pBreath {
                 text = "目标：DIS 板 0x01\n\n"
                     + "MZMIX2024 / ACM32F403 / DIS v601\n"
-                    + "写入灯效固件 v7 后可使用 P 档灯、行车灯独立调色；设置仅本次开机有效。\n\n"
+                    + "写入灯效固件 v12 后可使用 5 种模式、双 RGB、1–10 Hz 爆闪频率与 0xF7 显示上限控制；灯效设置仅本次开机有效。\n\n"
                     + "请确认本车仪表型号一致，写入期间保持车辆上电。"
             }
             if kind == .mz3Toggle {
@@ -590,6 +639,11 @@ private struct FlashPrompt: Identifiable {
                     + "需先刷入配套的可控速度显示 DIS 固件，否则开关不会生效。\n\n"
                     + "写入期间保持车辆上电，不要锁车或断开蓝牙。"
             }
+            if kind == .mzMixPowerPanel {
+                text = "目标：MZMIX2024 TFT 板 0x23\n\n"
+                    + "写入 v341 电压·电流·功率面板 v17。上游尚未完成实车通信与电流精度验证，请确认风险后再继续。\n\n"
+                    + "写入期间保持车辆上电，不要锁车或断开蓝牙。"
+            }
             return text
         case .second:
             return "即将向 \(target) 写入固件。\n\n再次确认继续写入。"
@@ -598,7 +652,7 @@ private struct FlashPrompt: Identifiable {
 
     private var targetLabel: String {
         switch kind {
-        case .tftStock, .customTFT, .mz3TftEgg: return "TFT 板 0x23"
+        case .tftStock, .customTFT, .mz3TftEgg, .mzMixPowerPanel: return "TFT 板 0x23"
         default: return "DIS 板 0x01"
         }
     }
