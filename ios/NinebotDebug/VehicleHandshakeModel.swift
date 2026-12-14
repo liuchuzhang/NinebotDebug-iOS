@@ -95,6 +95,9 @@ final class VehicleHandshakeModel: ObservableObject {
     private var autoLoginAttempted = false
     /// 自动认证失败过的序列号：刷机后旧密钥失效，重连时不再自动重试。
     private var autoLoginFailedSerial: String?
+    /// 最近一次点击连接的设备；链路被其它 App 占用时用它支持「再次点击强制接管」。
+    private var requestedHit: VehicleScanner.Hit?
+    private var conflictHit: VehicleScanner.Hit?
     private var otaTitle = ""
     private var otaIsTFT = false
     // OTA 剩余时间估算（对应上游 updateOtaRemainingTime）
@@ -219,7 +222,11 @@ final class VehicleHandshakeModel: ObservableObject {
         log("选择设备 name=\(hit.name) len=\(hit.name.count) model=\(VehicleModelCatalog.displayName(hit.name) ?? "未匹配")"
             + (hit.isConnected ? " [系统已连接]" : ""))
         status("正在连接 \(VehicleModelCatalog.displayName(hit.name) ?? hit.name)…")
-        client.connect(identifier: hit.id, advertisedName: hit.name)
+        // 上一轮因「被其他 App 占用」失败时，用户再点同一台设备表示同意强制接管。
+        let takeover = conflictHit?.id == hit.id
+        conflictHit = nil
+        requestedHit = hit
+        client.connect(identifier: hit.id, advertisedName: hit.name, forceTakeover: takeover)
     }
 
     func pair() {
@@ -268,6 +275,10 @@ final class VehicleHandshakeModel: ObservableObject {
         mz3SpeedBusy = false
         phase = .failed
         status(message)
+        if message.contains("正被其他 App") {
+            conflictHit = requestedHit
+            log("link_conflict=link_held_by_other_app")
+        }
     }
 
     private func applyFirmwareForVehicle(_ serial: String) {

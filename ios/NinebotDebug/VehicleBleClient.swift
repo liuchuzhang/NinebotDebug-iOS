@@ -96,6 +96,11 @@ public final class VehicleBleClient: NSObject {
     private var connectCompletion: ((Error?) -> Void)?
     /// 正在被淘汰的残留系统连接；非空期间的重连属于链路重建，不向 UI 报断开。
     private var rebuildingPeripheral: CBPeripheral?
+    /// 本 App 亲自建立的链路。用于区分「系统已连接」是本 App 的残留链路，
+    /// 还是被九号出行等其它 App 占用：iOS 会共享同一条物理链路，但车机只维护
+    /// 一个 Encryption2 会话，写入不会被应答，还会被车机主动断开。
+    private var ownedLinkIdentifier: UUID?
+    static let linkBusyMessage = "该车机正被其他 App（通常是九号出行）连接，请先在其中断开连接或关闭其蓝牙；重新扫描后再次点击该设备可强制接管连接"
     private var rebuildReconnectScheduled = false
 
     private var savedKey = false
@@ -128,7 +133,7 @@ public final class VehicleBleClient: NSObject {
 
     // MARK: - Connect / disconnect
 
-    public func connect(identifier: UUID, advertisedName: String?) {
+    public func connect(identifier: UUID, advertisedName: String?, forceTakeover: Bool = false) {
         stateQueue.sync {
             parser.reset()
             counter = 2
@@ -163,6 +168,13 @@ public final class VehicleBleClient: NSObject {
             target.delegate = self
             guard target.state == .connected else {
                 self.central.connect(target, options: nil)
+                return
+            }
+            // 「系统已连接」可能是本 App 的残留链路，也可能是九号出行正在占用。
+            // 只有前者才适合断开重建；后者断开等于抢线，车机只会立刻把我们踢掉。
+            guard forceTakeover || self.ownedLinkIdentifier == identifier else {
+                self.listener?.onLog("link_busy_other_app=\(identifier.uuidString)")
+                self.dispatchFailure(Self.linkBusyMessage)
                 return
             }
             // 刷机或 App 异常退出后，iOS 仍会保留旧的 GATT 链路（扫描列表显示
@@ -1278,6 +1290,7 @@ extension VehicleBleClient: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         rebuildingPeripheral = nil
         rebuildReconnectScheduled = false
+        ownedLinkIdentifier = peripheral.identifier
         listener?.onStatus("GATT 已连接，正在发现服务…")
         peripheral.delegate = self
         peripheral.discoverServices([
@@ -1302,6 +1315,7 @@ extension VehicleBleClient: CBCentralManagerDelegate {
         tx = nil
         rx = nil
         self.peripheral = nil
+        ownedLinkIdentifier = nil
         let reason = error?.localizedDescription ?? "车辆蓝牙已断开"
         // 无论主动还是被动断开，都必须结束在途请求并清空解析器。否则 pending
         // 会一直残留，之后所有操作只会得到「上一条 BLE 请求尚未完成」（issue #2）。
