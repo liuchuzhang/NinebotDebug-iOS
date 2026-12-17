@@ -76,12 +76,13 @@ struct VehicleHandshakeView: View {
                     message: Text(prompt.message),
                     primaryButton: .destructive(Text(prompt.confirmLabel)) {
                         if prompt.stage == .first {
-                            let next = FlashPrompt(kind: prompt.kind, stage: .second)
+                            let next = FlashPrompt(kind: prompt.kind, profile: prompt.profile,
+                                                   serial: prompt.serial, stage: .second)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                                 self.prompt = next
                             }
                         } else {
-                            model.flash(prompt.kind)
+                            model.flash(prompt.kind, confirmedProfile: prompt.profile, confirmedSerial: prompt.serial)
                         }
                     },
                     secondaryButton: .cancel(Text("取消"))
@@ -283,9 +284,20 @@ struct VehicleHandshakeView: View {
                     .foregroundStyle(Theme.warning)
                 Divider()
             }
-            operation(.speed, icon: "speedometer", title: model.speedOperationTitle,
-                      detail: model.speedOperationDetail,
-                      destructive: true, badge: model.speedThirdPartyNote)
+            if model.hasSpeedFirmware {
+                operation(.speed, icon: "speedometer", title: model.speedOperationTitle,
+                          detail: model.speedOperationDetail,
+                          destructive: true, badge: model.speedThirdPartyNote)
+            } else {
+                Text("当前方案暂无独立的 DIS 解速固件")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if model.showsNzMixBoost {
+                Divider()
+                operation(.nzMixBoost, icon: "bolt.fill", title: "DIS · " + FirmwareLibrary.nzMixBoostLabel,
+                          detail: "仅用于 NZMIX · 尚未实车验证", destructive: true, badge: "第三方用户上传固件")
+            }
             if model.showsF2zRescue {
                 Divider()
                 operation(.f2zRescue, icon: "lifepreserver", title: "DIS · F2Z 救砖固件",
@@ -293,7 +305,7 @@ struct VehicleHandshakeView: View {
             }
             if model.supportsLighting {
                 Divider()
-                operation(.pBreath, icon: "lightbulb", title: "DIS · 灯效固件 v12",
+                operation(.pBreath, icon: "lightbulb", title: "DIS · 灯效固件 v14",
                           detail: "双色灯效 · 爆闪 1–10 Hz · 支持 0xF7 显示上限控制", destructive: true)
             }
             if model.supportsMz3SpeedToggle {
@@ -329,17 +341,21 @@ struct VehicleHandshakeView: View {
         badge: String? = nil
     ) -> some View {
         Button {
-            guard model.ota?.running != true else { return }
-            guard model.isAuthenticated else {
-                model.alertMessage = "车辆尚未完成 Encryption2 认证，请先在上方连接并配对"
-                return
-            }
-            prompt = FlashPrompt(kind: kind, stage: .first)
+            requestFlash(kind)
         } label: {
             OperationRow(icon: icon, title: title, detail: detail, badge: badge, destructive: destructive)
         }
         .buttonStyle(.plain)
-        .disabled(model.ota?.running == true)
+        .disabled(model.ota?.running == true || model.commandBusy)
+    }
+
+    private func requestFlash(_ kind: VehicleHandshakeModel.FirmwareKind) {
+        guard model.canFlash else {
+            model.alertMessage = model.isAuthenticated ? "已有操作正在执行" : "请先连接并认证车辆"
+            return
+        }
+        prompt = FlashPrompt(kind: kind, profile: model.selectedFirmware,
+                             serial: model.identity?.serial, stage: .first)
     }
 
     // MARK: - Experimental readback probe
@@ -371,12 +387,12 @@ struct VehicleHandshakeView: View {
         Card(title: "自定义固件", subtitle: "从文件导入，导入后同样走两次确认") {
             customRow(title: "DIS 固件", firmware: model.customDIS,
                       onPick: { importDIS = true },
-                      onWrite: { prompt = FlashPrompt(kind: .customDIS, stage: .first) },
+                      onWrite: { requestFlash(.customDIS) },
                       enabled: model.ota?.running != true && model.customDIS != nil)
             Divider()
             customRow(title: "TFT 固件", firmware: model.customTFT,
                       onPick: { importTFT = true },
-                      onWrite: { prompt = FlashPrompt(kind: .customTFT, stage: .first) },
+                      onWrite: { requestFlash(.customTFT) },
                       enabled: model.ota?.running != true && model.customTFT != nil)
         }
     }
@@ -451,7 +467,7 @@ struct VehicleHandshakeView: View {
     }
 
     private var displayCapCard: some View {
-        Card(title: "MZMIX2024 速度显示", subtitle: "DIS[0xF7] · 需灯效固件 v12") {
+        Card(title: "MZMIX2024 速度显示", subtitle: "DIS[0xF7] · 需灯效固件 v14") {
             Toggle(isOn: Binding(
                 get: { model.displayCapEnabled ?? false },
                 set: { model.setDisplayCap($0) }
@@ -602,17 +618,29 @@ private struct FlashPrompt: Identifiable {
     enum Stage { case first, second }
     let id = UUID()
     let kind: VehicleHandshakeModel.FirmwareKind
+    let profile: String
+    let serial: String?
     let stage: Stage
 
     var title: String { stage == .first ? "确认写入固件" : "二次确认" }
     var confirmLabel: String { stage == .first ? "继续" : "确认写入" }
 
     var message: String {
-        let target = targetLabel
+        let target = "\(FirmwareLibrary.operationProfileLabel(profile)) · \(targetLabel)"
         switch stage {
         case .first:
             var text = "目标：\(target)\n\n写入期间保持车辆上电，不要锁车或断开蓝牙。"
-            if kind == .speed {
+            if kind == .stock && [FirmwareLibrary.nzMix, FirmwareLibrary.f90m, FirmwareLibrary.mmax110Mk2].contains(profile) {
+                text += "\n\n此原厂恢复固件由用户提供，尚未实车验证。请核对仪表型号和固件版本。"
+            }
+            if kind == .nzMixBoost {
+                text += "\n\n此固件由第三方用户上传，尚未实车验证。"
+            }
+            if kind == .speed && FirmwareLibrary.isNzMixProfile(profile) {
+                text += "\n\nZeus 提供的第三方显示固件 displayv4，封装格式和目标板兼容性尚未确认。"
+            } else if kind == .speed && FirmwareLibrary.isF90mProfile(profile) {
+                text += "\n\n第三方速度显示固件，目标板兼容性和实车刷写结果尚未确认。"
+            } else if kind == .speed {
                 text += "\n\n速度方案只修改仪表显示；第三方固件请自行确认来源、完整性和车型适配。"
             }
             if kind == .f2zRescue {
@@ -624,7 +652,7 @@ private struct FlashPrompt: Identifiable {
             if kind == .pBreath {
                 text = "目标：DIS 板 0x01\n\n"
                     + "MZMIX2024 / ACM32F403 / DIS v601\n"
-                    + "写入灯效固件 v12 后可使用 5 种模式、双 RGB、1–10 Hz 爆闪频率与 0xF7 显示上限控制；灯效设置仅本次开机有效。\n\n"
+                    + "写入灯效固件 v14 后可使用 5 种模式、双 RGB、1–10 Hz 爆闪频率与 0xF7 显示上限控制；灯效设置仅本次开机有效。\n\n"
                     + "请确认本车仪表型号一致，写入期间保持车辆上电。"
             }
             if kind == .mz3Toggle {
@@ -652,6 +680,7 @@ private struct FlashPrompt: Identifiable {
 
     private var targetLabel: String {
         switch kind {
+        case .nzMixBoost: return FirmwareLibrary.nzMixBoostLabel
         case .tftStock, .customTFT, .mz3TftEgg, .mzMixPowerPanel: return "TFT 板 0x23"
         default: return "DIS 板 0x01"
         }

@@ -7,6 +7,8 @@ import NinebotDebugCore
 
 struct DisclaimerView: View {
     let onAccept: () -> Void
+    @AppStorage("lastAnnouncedUpstreamBuild") private var lastAnnouncedBuild = 0
+    @State private var showReleaseNotes = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,7 +55,11 @@ struct DisclaimerView: View {
             }
 
             Button {
-                onAccept()
+                if lastAnnouncedBuild < 84 {
+                    showReleaseNotes = true
+                } else {
+                    onAccept()
+                }
             } label: {
                 Text("我已知晓并继续")
                     .font(.headline)
@@ -66,6 +72,14 @@ struct DisclaimerView: View {
             .padding(.bottom, 28)
         }
         .background(Theme.background.ignoresSafeArea())
+        .alert("2.9.0 更新公告", isPresented: $showReleaseNotes) {
+            Button("知道了") {
+                lastAnnouncedBuild = 84
+                onAccept()
+            }
+        } message: {
+            Text("NZMIX 第三方解速固件已回退至「加速紫色爆闪解25」。原厂恢复和第三方显示固件仍可单独选择。")
+        }
     }
 }
 

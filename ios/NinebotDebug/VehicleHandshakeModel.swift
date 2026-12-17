@@ -51,6 +51,7 @@ final class VehicleHandshakeModel: ObservableObject {
     enum FirmwareKind {
         case stock
         case speed
+        case nzMixBoost
         case f2zRescue
         case pBreath
         case mz3Toggle
@@ -79,6 +80,7 @@ final class VehicleHandshakeModel: ObservableObject {
     @Published var lightColor: UInt32 = 0xFFFF40A0
     @Published private(set) var lightingParking: LightingProtocol.State?
     @Published private(set) var lightingRunning: LightingProtocol.State?
+    @Published private(set) var handleColorBusy = false
     @Published private(set) var lightingBusy = false
     @Published private(set) var displayCapEnabled: Bool?
     @Published private(set) var displayCapBusy = false
@@ -147,7 +149,8 @@ final class VehicleHandshakeModel: ObservableObject {
     var canSelectHit: Bool {
         (phase == .scanning || phase == .ready) && !isPairing && ota?.running != true
     }
-    var canFlash: Bool { isAuthenticated && ota?.running != true }
+    var commandBusy: Bool { handleColorBusy || lightingBusy || displayCapBusy || mz3SpeedBusy }
+    var canFlash: Bool { isAuthenticated && !commandBusy && ota?.running != true }
 
     var deviceLabel: String {
         guard let identity else { return "未连接" }
@@ -158,6 +161,8 @@ final class VehicleHandshakeModel: ObservableObject {
     var firmwareProfileLabel: String { FirmwareLibrary.operationProfileLabel(selectedFirmware) }
     var hasTFT: Bool { FirmwareLibrary.hasTftFirmware(selectedFirmware) }
     var hasStockFirmware: Bool { FirmwareLibrary.stockAsset(for: selectedFirmware) != nil }
+    var hasSpeedFirmware: Bool { FirmwareLibrary.speedAsset(for: selectedFirmware) != nil }
+    var showsNzMixBoost: Bool { FirmwareLibrary.isNzMixProfile(selectedFirmware) }
     var showsF2zRescue: Bool { FirmwareLibrary.isF2z110Profile(selectedFirmware) }
     var tftTitle: String {
         if FirmwareLibrary.isMz3Profile(selectedFirmware)
@@ -185,7 +190,7 @@ final class VehicleHandshakeModel: ObservableObject {
         isThirdPartySpeed ? "第三方用户上传固件" : nil
     }
     var speedOperationTitle: String {
-        FirmwareLibrary.isNzMixProfile(selectedFirmware) ? "DIS · 第三方显示固件 v3.14" : "DIS · 速度解锁"
+        FirmwareLibrary.isNzMixProfile(selectedFirmware) ? "DIS · 第三方显示固件 V1.3.14" : "DIS · 速度解锁"
     }
     var speedOperationDetail: String {
         FirmwareLibrary.isNzMixProfile(selectedFirmware)
@@ -267,6 +272,7 @@ final class VehicleHandshakeModel: ObservableObject {
         identity = nil
         lightingParking = nil
         lightingRunning = nil
+        handleColorBusy = false
         lightingBusy = false
         displayCapEnabled = nil
         displayCapBusy = false
@@ -351,7 +357,11 @@ final class VehicleHandshakeModel: ObservableObject {
 
     // MARK: - Flashing
 
-    func flash(_ kind: FirmwareKind) {
+    func flash(_ kind: FirmwareKind, confirmedProfile: String, confirmedSerial: String?) {
+        guard selectedFirmware == confirmedProfile, identity?.serial == confirmedSerial else {
+            alertMessage = "车辆或车型方案已变化，请重新确认固件"
+            return
+        }
         guard canFlash else {
             alertMessage = isAuthenticated
                 ? "已有操作正在执行"
@@ -519,12 +529,18 @@ final class VehicleHandshakeModel: ObservableObject {
                                 title: "\(selectedFirmware) 原厂固件")
         case .speed:
             let title = FirmwareLibrary.isNzMixProfile(selectedFirmware)
-                ? "NZMIX 第三方显示固件 v3.14"
+                ? "NZMIX 第三方显示固件 V1.3.14"
                 : "\(selectedFirmware) 速度解锁固件"
             return try assetJob(FirmwareLibrary.speedAsset(for: selectedFirmware),
                                 sha: FirmwareLibrary.speedSha256(for: selectedFirmware),
                                 size: FirmwareLibrary.disEncryptedSize(for: selectedFirmware),
                                 title: title)
+        case .nzMixBoost:
+            guard showsNzMixBoost else { throw FlashError.unsupported("紫色爆闪固件仅用于 NZMIX") }
+            return try assetJob(FirmwareLibrary.nzMixBoostAsset,
+                                sha: FirmwareLibrary.nzMixBoostSha256,
+                                size: FirmwareLibrary.nzMixEncryptedSize,
+                                title: "NZMIX " + FirmwareLibrary.nzMixBoostLabel)
         case .f2zRescue:
             return try assetJob(FirmwareLibrary.rescueAsset(for: selectedFirmware),
                                 sha: FirmwareLibrary.rescueSha256(for: selectedFirmware),
@@ -535,7 +551,7 @@ final class VehicleHandshakeModel: ObservableObject {
             return try assetJob(FirmwareLibrary.lightingFirmwareAsset,
                                 sha: FirmwareLibrary.lightingFirmwareSha256,
                                 size: FirmwareLibrary.lightingFirmwareEncryptedSize,
-                                title: "灯效固件 v12")
+                                title: "灯效固件 v14")
         case .mz3Toggle:
             guard supportsMz3SpeedToggle else { throw FlashError.unsupported("可控速度显示固件仅用于 MZ3 30") }
             return try assetJob(FirmwareLibrary.mz3ToggleAsset,
@@ -622,9 +638,11 @@ final class VehicleHandshakeModel: ObservableObject {
         let rgba: [UInt8] = [red, green, blue, white]
         status("正在将两侧 RGB 灯条设为 \(lightHex)…")
         log("[RGB] \(lightHex) \(rgba.map { String(format: "%02x", $0) }.joined())")
+        handleColorBusy = true
         client.setHandleRgbColors(rgb1: rgba, rgb2: rgba) { result in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.handleColorBusy = false
                 switch result {
                 case .success:
                     self.status("\(self.lightHex) 灯条指令已发送")
@@ -657,7 +675,7 @@ final class VehicleHandshakeModel: ObservableObject {
                     self.log("[灯光] 读取 P=\(LightingProtocol.modeName(settings.parking.mode))"
                         + " / 行车=\(LightingProtocol.modeName(settings.running.mode))")
                 case .failure(let error):
-                    self.status("读取灯效失败：\(error.localizedDescription)。请确认已写入灯效固件 v12")
+                    self.status("读取灯效失败：\(error.localizedDescription)。请确认已写入灯效固件 v14")
                 }
             }
         }
@@ -742,7 +760,7 @@ final class VehicleHandshakeModel: ObservableObject {
                     self.log("[DISPLAY CAP] read enabled=\(enabled)")
                 case .failure(let error):
                     self.displayCapEnabled = nil
-                    self.status("读取显示上限失败：\(error.localizedDescription)。请确认已写入灯效固件 v12")
+                    self.status("读取显示上限失败：\(error.localizedDescription)。请确认已写入灯效固件 v14")
                 }
             }
         }

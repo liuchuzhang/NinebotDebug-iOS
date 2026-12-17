@@ -4,7 +4,7 @@
 
 - 原始 Android 实现（Java）：**EVWD1337** — [EVWD1337/NinebotDebug](https://github.com/EVWD1337/NinebotDebug)
 - 本仓库：在现有 iOS 移植版基础上修复实车连接闪退、加入一键出包，并完成 MZ3 30 实车验证
-- 同步上游：EVWD1337 **v2.8.5**（灯效协议 v4 / 固件 v12、0xF7 显示上限控制、TFT 功率面板 v17、新增车型方案）
+- 同步上游：EVWD1337 **v2.9.0 build 84**（`aeedf1f`，灯效固件 v14、MMax110MK2、NZMIX 和 F90M 原厂恢复）
 
 只包含 Android 工具本身的功能，不再合并投屏 / BFG 校准等其他项目。
 
@@ -17,14 +17,14 @@
 | Encryption2 身份读取与认证 | `NinebotEncryption2` | 同名同算法（含预通信掩码、counter、MAC） |
 | 临时配对（车辆按键确认） | `pair()`：3 次前导 + 32 字节 secret + 60 秒超时 | 同名方法、同样时序 |
 | 配对密钥保存 | Android Keystore + SharedPreferences | iOS 钥匙串（按车架号） |
-| 固件型号下拉 | `MaterialAutoCompleteTextView` + `PopupWindow` | 系统选择对话框（13 种方案，含 MZ110 2025、Fz3 110、NZMIX、F90M） |
-| DIS 原厂 / 速度或第三方显示固件 | `confirmDis*Ota()` | 按车型校验资产、大小与 SHA-256；F90M 无原厂包时禁用恢复入口 |
+| 固件型号下拉 | `MaterialAutoCompleteTextView` + `PopupWindow` | 系统选择对话框（14 种方案，含 MMax110MK2、 MZ110 2025、Fz3 110、NZMIX、F90M） |
+| DIS 原厂 / 速度或第三方显示固件 | `confirmDis*Ota()` | 按车型校验文件大小和 SHA-256。MMax110MK2 仅提供内置 DIS 原厂恢复 |
 | F2Z 救砖固件（仅 F2z 110） | `confirmF2zRescueOta()` | 同名入口，独立资产与提示 |
 | TFT 原厂固件 | `confirmTftOta()` | MzMIX v341、F2z 110 v342、MZ3 30 / MZMAX2025 / FZ330 / Fz3 110 v607 |
 | MZ3 30 可控速度显示 | `confirmDisMz3ToggleOta()` + DIS[0xFE] | 写入后可实时开关速度显示，掉电保持 |
 | MZ3 30 彩蛋功能 TFT | `confirmTftMz3EggOta()` | 车机菜单「彩蛋功能」与 DIS[0xFE] 双向同步 |
 | 独立灯光设置（仅 MZMIX2024） | `LightingProtocol` v4（0xF1） | 单色 / 爆闪 / 呼吸 / 双色交替 / 彩虹，双 RGB 与 1–10 Hz 频率 |
-| 灯效固件 v12 + 显示上限控制 | `confirmPBreathFirmwareOta()` + `DisplayCapProtocol`（0xF7） | 同资产同 SHA-256；开关写入后独立回读，重启车辆后恢复关闭 |
+| 灯效固件 v14 + 显示上限控制 | `confirmPBreathFirmwareOta()` + `DisplayCapProtocol`（0xF7） | 同资产同 SHA-256；开关写入后独立回读，重启车辆后恢复关闭 |
 | TFT 电压·电流·功率面板 v17 | TFT v341 功率面板资产 | 仅 MZMIX2024；实车通信与电流精度尚未验证 |
 | OTA 剩余时间估算 | `updateOtaRemainingTime()`（平滑分包速率） | 同名逻辑，写在进度详情里 |
 | 自定义 DIS/TFT 固件导入 | `ACTION_OPEN_DOCUMENT` + SHA-256 | 文档选择器 + SHA-256 |
@@ -33,11 +33,12 @@
 | 操作报告 | `reportView` | 「报告」全屏日志 + 分享 |
 | 启动免责声明 | `showStartupDisclaimer()` | 启动全屏页 |
 
-### v2.8.5 移植说明
+### v2.9.0 build 84 移植说明
 
-- MZMIX2024 合并为单一方案，删除上游已移除的 4 个时间电压资产及入口。
-- 新增 Fz3 110（36DB）、NZMIX、F90M / 老款 FZMix；修正 0WDA 与 0KDK 的自动方案映射。
-- NZMIX 的 v3.14 是第三方显示固件，不按普通速度解锁宣传；NZMIX 与 F90M 的格式和车型兼容性尚未实车验证，F90M 不提供原厂恢复包。
+- MMax110MK2（2VDA）自动选择独立方案，仅提供 DIS 原厂恢复。
+- NZMIX 提供 V1.3.14 原厂恢复、第三方 displayv4 和「加速紫色爆闪解25」三个独立选项。首次确认免责声明后显示一次上游回退公告。
+- F90M / 老款 FZMix 新增 V2.5.11 原厂恢复。以上新增原厂包及 NZMIX 第三方固件尚未实车验证。
+- MZMIX2024 灯效固件升级到 v14，沿用灯效协议 v4 和 0xF7 显示控制。
 - TFT 功率面板 v17 仅同步上游资产与 OTA 通道，不代表其通信和电流精度已经验证。
 
 ## 目录
@@ -56,7 +57,7 @@ ios/NinebotDebug/             应用层（CoreBluetooth + SwiftUI）
   PairingKeyStore.swift       配对密钥（钥匙串）
   VehicleHandshakeModel.swift 界面状态机
   UI/                         新界面（SwiftUI）
-  Resources/                  31 个内置 DIS/TFT/灯效固件（含 Fz3 110、NZMIX、F90M、TFT v17、灯光 v12）
+  Resources/                  34 个内置 DIS/TFT/灯效固件（含 MMax110MK2、NZMIX、F90M、TFT v17、灯光 v14）
 Tests/NinebotDebugCoreTests/  Java 生成的逐字节向量 + 目录/帧测试
 docs/PORTING.md               逐文件对照与平台差异
 ```
@@ -158,10 +159,9 @@ Token 权限：
 
 | 项 | 结果 |
 |---|---|
-| `swift test` | **42/42 通过**（Java 向量 + 目录 + 帧 + ACK + 灯效 v4 + 0xF7 + MZ3 开关 + 读回探测 + MD5/SHA-1） |
-| iOS 编译 | Xcode 27.2 / iOS SDK 27.2 · **BUILD SUCCEEDED** |
-| 固件资源 | 31 个 .bin 已进 bundle |
-| IPA SHA-256 | 本地构建示例 `319154bab9a36cc50d7377c12cce44a5732c04b71bebaf846f27d5a2d8a80c49`（CI 产物 SHA 见 Release 附件） |
+| `swift test` | **43/43 通过**（Java 向量 + 目录 + 帧 + ACK + 灯效 v4 + 0xF7 + MZ3 开关 + 读回探测 + MD5/SHA-1） |
+| iOS 编译 | Xcode 15.4 / iOS SDK 17.5 · Release 真机签名构建通过 |
+| 固件资源 | 34 个 .bin 已进 bundle，逐个与上游 build 84 比对一致 |
 
 ## 实车验证
 
